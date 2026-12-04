@@ -1,0 +1,119 @@
+name: Coquille PC (Windows)
+
+# (04/12) Copie de référence du workflow du dépôt PUBLIC Poke-Idle/pokegrind-pc (`.github/workflows/coquille.yml`).
+# GitHub ne lance plus de runner hébergé pour le dépôt privé du jeu (facturation, le PO ne paie pas) ; il les lance
+# gratuitement pour un dépôt public. Le jeu (`Poke-Idle/pokegrind`, `app-tauri.yml` sur vps-v2) recopie ici les sources
+# de la coquille (`app/src-tauri/`, `app/src/coquillePc.ts`) à chaque changement sur sa branche main ; ce workflow
+# construit sous Windows, lance la coquille 20 s et, si la `version` de `tauri.conf.json` n'est pas encore publiée,
+# crée sa Release (installeur versionné, `PokeGrind-setup.exe`, `latest.json`).
+# Ce fichier n'est PAS recopié par la synchro (le jeton n'a pas le droit d'écrire les workflows) : après une
+# modification, le pousser à la main dans le dépôt public (docs/coquille-pc.md).
+# Secrets de CE dépôt, posés par le PO : TAURI_SIGNING_PRIVATE_KEY(_PASSWORD) ; variable TAURI_CLE_PUBLIQUE.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - '.github/workflows/coquille.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: coquille-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Build, lancement et publication Windows
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      # Les secrets ne se lisent pas dans un `if:` : on n'en garde que la présence.
+      A_LA_CLE: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && vars.TAURI_CLE_PUBLIQUE != '' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Configuration de la mise à jour
+        working-directory: app
+        env:
+          TAURI_CLE_PUBLIQUE: ${{ env.A_LA_CLE == 'true' && vars.TAURI_CLE_PUBLIQUE || '' }}
+        run: node src-tauri/publication.ts config src-tauri/tauri.build.conf.json
+
+      - name: Build Tauri
+        working-directory: app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ env.A_LA_CLE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.A_LA_CLE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        shell: pwsh
+        run: |
+          # Un retour à la ligne collé avec la clé la rendrait illisible.
+          $env:TAURI_SIGNING_PRIVATE_KEY = "$env:TAURI_SIGNING_PRIVATE_KEY".Trim()
+          npx -y @tauri-apps/cli@2 build --config src-tauri/tauri.build.conf.json
+          if ($LASTEXITCODE -ne 0) { throw "Build Tauri en échec (code $LASTEXITCODE)" }
+
+      - name: Lancer l'appli 20 s
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem app/src-tauri/target/release -Filter 'pokegrind.exe' | Select-Object -First 1
+          if (-not $exe) { throw "Exécutable introuvable" }
+          "Taille de l'exécutable : {0:N1} Mo" -f ($exe.Length / 1MB)
+          $p = Start-Process -FilePath $exe.FullName -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { throw "L'appli s'est arrêtée (code $($p.ExitCode))" }
+          "Appli vivante après 20 s (PID $($p.Id))"
+          Stop-Process -Id $p.Id -Force
+
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: pokegrind-windows
+          path: app/src-tauri/target/release/bundle/nsis/*.exe
+          retention-days: 7
+
+      - name: Publier la Release
+        if: env.A_LA_CLE == 'true' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        working-directory: app
+        env:
+          # Le jeton du run lui-même suffit : la Release est créée dans CE dépôt.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = node src-tauri/publication.ts version
+          $tag = "v$version"
+          $existe = gh release view $tag --repo $env:GITHUB_REPOSITORY 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            "La version $version est déjà publiée : monter ``version`` dans tauri.conf.json et Cargo.toml (dépôt du jeu) pour en publier une autre." | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          if ("$existe" -notmatch 'release not found') { throw "Lecture de la Release impossible : $existe" }
+          $global:LASTEXITCODE = 0
+          $nsis = 'src-tauri/target/release/bundle/nsis'
+          $installeur = "$nsis/PokeGrind_${version}_x64-setup.exe"
+          if (-not (Test-Path $installeur)) { throw "Installeur introuvable : $installeur" }
+          node src-tauri/publication.ts manifeste $nsis latest.json
+          Copy-Item $installeur PokeGrind-setup.exe
+          $notes = "PokéGrind pour Windows, version $version. Windows peut afficher « Windows a protégé votre ordinateur » : cliquer sur « Informations complémentaires » puis « Exécuter quand même » (l'application n'a pas de certificat payant). Les versions installées se mettent à jour seules."
+          gh release create $tag --repo $env:GITHUB_REPOSITORY --title "PokéGrind PC $version" --notes $notes $installeur PokeGrind-setup.exe latest.json
+          if ($LASTEXITCODE -ne 0) { throw "Publication refusée (code $LASTEXITCODE)" }
+          "Version $version publiée : https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$tag" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+
+      - name: Rien à publier
+        if: env.A_LA_CLE != 'true' || github.ref != 'refs/heads/main'
+        shell: pwsh
+        run: |
+          "Pas de publication : clé de mise à jour absente de ce dépôt (secret TAURI_SIGNING_PRIVATE_KEY ou variable TAURI_CLE_PUBLIQUE), ou pas un run de main." | Tee-Object -Append $env:GITHUB_STEP_SUMMARY

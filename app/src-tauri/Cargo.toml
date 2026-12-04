@@ -1,0 +1,21 @@
+# (27/11, lot N1) Coquille PC : Tauri 2. (04/12) Elle ouvre le site en ligne (voir `src/main.rs`) et se met à jour seule.
+[package]
+name = "pokegrind"
+version = "0.1.0"
+description = "PokéGrind — coquille PC"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-updater = "2"
+tauri-plugin-dialog = "2"
+# (04/12) `generate_context!` écrit la configuration des plugins (`plugins.updater`) en `serde_json::Value`.
+serde_json = "1"
+
+[profile.release]
+strip = true
+lto = true
+opt-level = "s"

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Fenêtre principale du jeu : aucune commande native exposée au-delà du socle.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
