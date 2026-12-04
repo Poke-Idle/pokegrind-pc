@@ -1,0 +1,10 @@
+name: Essai runner hébergé
+# (04/12) Vérifie qu'un job hébergé par GitHub démarre dans ce dépôt public (à supprimer ensuite).
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  essai:
+    runs-on: windows-latest
+    steps:
+      - run: echo "Le runner Windows hébergé démarre."
